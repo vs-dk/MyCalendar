@@ -617,6 +617,12 @@
       "date": "2026-12-31",
       "text": "Med interna Juan esa 1230h",
       "completed": false
+    },
+    {
+      "id": "mx67gs0ds24z",
+      "date": "2027-04-21",
+      "text": "Musicoop",
+      "completed": false
     }
   ],
   "recurring": [
