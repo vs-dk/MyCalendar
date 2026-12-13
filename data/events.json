@@ -635,6 +635,12 @@
       "date": "2026-12-11",
       "text": "Quiniela",
       "completed": true
+    },
+    {
+      "id": "mxl37mkplvsf",
+      "date": "2026-12-16",
+      "text": "Lotería congosto",
+      "completed": false
     }
   ],
   "recurring": [
