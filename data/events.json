@@ -653,6 +653,12 @@
       "date": "2026-12-14",
       "text": "Quiniela primi",
       "completed": true
+    },
+    {
+      "id": "mxnjgn56i0lt",
+      "date": "2026-02-16",
+      "text": "Dentista 1745h",
+      "completed": false
     }
   ],
   "recurring": [
