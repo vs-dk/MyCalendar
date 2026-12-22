@@ -736,7 +736,9 @@
       "id": "mwemruy3iarh",
       "day": 14,
       "text": "Buy Atropina 15 de cada mes",
-      "completed": [],
+      "completed": [
+        "2026-12-14"
+      ],
       "createdAt": "2026-11-13"
     }
   ]
