@@ -211,6 +211,39 @@ function applyRemote(data) {
     if (isDesktop()) renderDesktopView();
 }
 
+// ---- Push notifications ----
+
+const VAPID_PUBLIC_KEY = 'BAA_QBWAZhNhwXXevGQbheBiAqXqX5TAXZIrgdflWhqthkUHnD8ERqlHfwgQjTMbvrKCZvtCY9bS3-izjC9tfBI';
+
+async function registerPush(test) {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
+    await api('/push', { method: 'POST', body: JSON.stringify({ ...sub.toJSON(), test }) });
+}
+
+/** Mobile only: ask once with a button, then refresh the subscription on every start */
+function initPush() {
+    if (!('PushManager' in window) || isDesktop() || !localStorage.getItem('api-key')) return;
+    const btn = document.getElementById('btn-alerts');
+    const enable = async (test) => {
+        try {
+            await registerPush(test);
+            btn.classList.add('hidden');
+        } catch (e) {
+            console.warn('Push registration failed:', e);
+            btn.textContent = 'alerts failed, retry';
+            btn.classList.remove('hidden');
+        }
+    };
+    btn.addEventListener('click', async () => {
+        const permission = await Notification.requestPermission();
+        if (permission === 'granted') enable(true);
+        else btn.textContent = 'alerts blocked';
+    });
+    if (Notification.permission === 'granted') enable(false);
+    else btn.classList.remove('hidden');
+}
+
 document.addEventListener('visibilitychange', syncNow);
 window.addEventListener('online', syncNow);
 
@@ -1532,3 +1565,4 @@ loadEvents();
 initEventsListeners();
 renderEventsList();
 syncNow();
+initPush();

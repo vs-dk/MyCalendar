@@ -103,27 +103,81 @@ async function sign(env, id, date) {
     return [...new Uint8Array(mac)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ---- Web Push (RFC 8291 encryption + VAPID auth) ----
+
+const utf8 = (s) => new TextEncoder().encode(s);
+const concat = (...parts) => new Uint8Array(parts.flatMap((p) => [...p]));
+const toB64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+async function hkdf(salt, ikm, info, length) {
+    const key = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, key, length * 8));
+}
+
+async function encryptPush(sub, text) {
+    const curve = { name: 'ECDH', namedCurve: 'P-256' };
+    const clientPublic = fromB64url(sub.p256dh);
+    const pair = await crypto.subtle.generateKey(curve, true, ['deriveBits']);
+    const serverPublic = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const clientKey = await crypto.subtle.importKey('raw', clientPublic, curve, false, []);
+    const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: clientKey }, pair.privateKey, 256));
+
+    const ikm = await hkdf(fromB64url(sub.auth), shared, concat(utf8('WebPush: info\0'), clientPublic, serverPublic), 32);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await crypto.subtle.importKey('raw', await hkdf(salt, ikm, utf8('Content-Encoding: aes128gcm\0'), 16), 'AES-GCM', false, ['encrypt']);
+    const iv = await hkdf(salt, ikm, utf8('Content-Encoding: nonce\0'), 12);
+    const body = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, concat(utf8(text), [2]));
+    return concat(salt, [0, 0, 16, 0], [serverPublic.length], serverPublic, new Uint8Array(body));
+}
+
+async function vapidHeader(env, endpoint) {
+    const { kty, crv, x, y, d } = JSON.parse(env.VAPID_JWK);
+    const alg = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
+    const key = await crypto.subtle.importKey('jwk', { kty, crv, x, y, d }, alg, false, ['sign']);
+    const part = (o) => toB64url(utf8(JSON.stringify(o)));
+    const claims = { aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: APP_URL };
+    const unsigned = `${part({ typ: 'JWT', alg: 'ES256' })}.${part(claims)}`;
+    const signature = new Uint8Array(await crypto.subtle.sign(alg, key, utf8(unsigned)));
+    return `vapid t=${unsigned}.${toB64url(signature)}, k=${toB64url(concat([4], fromB64url(x), fromB64url(y)))}`;
+}
+
+/** Send to every registered device. Succeeds if at least one accepts it. */
 async function notify(env, message) {
-    const headers = { 'Content-Type': 'application/json' };
-    if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
-    const res = await fetch('https://ntfy.sh', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ topic: env.NTFY_TOPIC, title: 'MyCalendar', priority: 4, click: APP_URL, ...message }),
-    });
-    if (!res.ok) throw new Error(`ntfy ${res.status}: ${await res.text()}`);
+    const subs = (await env.DB.prepare('SELECT * FROM subscriptions').all()).results;
+    const errors = [];
+    let delivered = 0;
+    for (const sub of subs) {
+        try {
+            const res = await fetch(sub.endpoint, {
+                method: 'POST',
+                headers: {
+                    'Authorization': await vapidHeader(env, sub.endpoint),
+                    'Content-Encoding': 'aes128gcm',
+                    'Content-Type': 'application/octet-stream',
+                    'TTL': '43200',
+                    'Urgency': 'high',
+                },
+                body: await encryptPush(sub, JSON.stringify(message)),
+            });
+            if (res.ok) delivered++;
+            else errors.push(`push ${res.status}: ${(await res.text()).slice(0, 200)}`);
+            // The device unsubscribed or uninstalled the app
+            if (res.status === 404 || res.status === 410) await env.DB.prepare('DELETE FROM subscriptions WHERE endpoint = ?').bind(sub.endpoint).run();
+        } catch (e) {
+            errors.push(e.message);
+        }
+    }
+    if (!delivered) throw new Error(errors.join('; ') || 'no devices registered');
+    if (errors.length) console.error('partial delivery:', errors.join('; '));
 }
 
 async function sendReminder(env, ev, date) {
-    const url = `${env.BASE_URL}/s?e=${encodeURIComponent(ev.id)}&d=${date}&k=${await sign(env, ev.id, date)}`;
     await notify(env, {
-        title: `${ev.time} · ${ev.text || 'Reminder'}`,
-        message: ev.text || 'Reminder',
-        tags: ['alarm_clock'],
-        actions: [
-            { action: 'http', label: 'Done', url: `${url}&done=1`, method: 'POST', clear: true },
-            { action: 'view', label: 'Snooze', url, clear: true },
-        ],
+        title: ev.text || 'Reminder',
+        body: ev.time || '',
+        tag: `${ev.id}|${date}`,
+        url: `${env.BASE_URL}/s?e=${encodeURIComponent(ev.id)}&d=${date}&k=${await sign(env, ev.id, date)}`,
     });
 }
 
@@ -163,7 +217,7 @@ async function runMinute(env, now) {
         if (due > nowStr || due < madrid(now - DIGEST_WINDOW) || sent.has(key)) continue;
         await attempt(key, async () => {
             const message = await digestMessage(db, type, today);
-            if (message) await notify(env, { message, tags: ['sparkles'] });
+            if (message) await notify(env, { title: 'MyCalendar', body: message, tag: key });
             await markSent(key);
             if (type === 'morning') await db.prepare('DELETE FROM sent WHERE at < ?').bind(now - 30 * 864e5).run();
         });
@@ -248,6 +302,12 @@ export default {
             const { ops } = await request.json();
             const statements = ops.flatMap((op) => opStatements(env.DB, op, Date.now()));
             if (statements.length) await env.DB.batch(statements);
+            return json({ ok: true });
+        }
+        if (url.pathname === '/push' && request.method === 'POST') {
+            const { endpoint, keys, test } = await request.json();
+            await env.DB.prepare('INSERT OR REPLACE INTO subscriptions VALUES (?, ?, ?)').bind(endpoint, keys.p256dh, keys.auth).run();
+            if (test) await notify(env, { title: 'MyCalendar', body: 'Alerts enabled ✓', tag: 'test' });
             return json({ ok: true });
         }
         return json({ error: 'not found' }, 404);

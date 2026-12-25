@@ -2,7 +2,7 @@
 
 ## Project Overview
 Personal calendar PWA for managing custody schedule (Ella), school holidays, work holidays, notifications and events.
-Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + cron), delivered via ntfy.sh.
+Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + cron), delivered as native Web Push.
 
 ## Architecture
 - `index.html` — Single-page app shell
@@ -14,8 +14,8 @@ Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + 
 
 ## Key Technical Details
 - **Sync**: Every change is an idempotent op in a localStorage queue (`sync-queue`), sent to `POST /ops`. `GET /data` is applied only when the queue is empty. Status shows next to the Events title.
-- **Notifications**: Worker cron runs every minute. Digests at 07:30 (today), 14:30 (school pickup), 20:00 (tomorrow) plus events with a `time`. `sent` table prevents duplicates; failed sends retry each minute.
-- **Keys**: `API_KEY` and `NTFY_TOPIC` are Worker secrets, copy in gitignored `cloudflare_keys.txt`. Each device is set up once by opening the app with `#key=API_KEY`.
+- **Notifications**: Worker cron runs every minute. Digests at 07:30 (today), 14:30 (school pickup), 20:00 (tomorrow) plus events with a `time`. Devices register through the "enable alerts" button (`subscriptions` table). `sent` table prevents duplicates; failed sends retry each minute.
+- **Keys**: `API_KEY` and `VAPID_JWK` are Worker secrets, copy in gitignored `cloudflare_keys.txt`. Each device is set up once by opening the app with `#key=API_KEY`.
 - **Timezone**: Europe/Madrid, resolved in the Worker with Intl. DST needs no changes.
 - **Cache busting**: On every code change, bump `CACHE_NAME` in sw.js AND query strings (`?v=N`) in index.html for styles.css and app.js.
 - **Desktop view**: 3×4 month grid, events in slide-in panel (left), FAB lock (right), year nav in header.
@@ -37,6 +37,7 @@ Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + 
 - Loves productivity, efficiency, optimization.
 
 ## Common Pitfalls
+- **ntfy.sh from Cloudflare**: Shared egress IPs exhaust the anonymous quota (429). That is why we use Web Push.
 - **GitHub Actions cron**: Delays of several hours in practice. Never use it for reminders.
 - **Service worker stale cache**: Forgetting to bump `CACHE_NAME` in sw.js means users see old code. Always bump on every change.
 - **Desktop events panel state**: Persisted in localStorage (`events-panel-open`). Panel open/closed survives refresh.

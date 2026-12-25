@@ -565,6 +565,10 @@ html, body {
     text-transform: uppercase;
 }
 
+#btn-alerts {
+    color: var(--color-custody);
+}
+
 #sync-status {
     color: var(--color-lock-locked);
     margin-left: 6px;

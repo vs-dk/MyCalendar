@@ -5,4 +5,5 @@ CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, date
 -- date is '' for one-off events, the instance date for recurring ones
 CREATE TABLE IF NOT EXISTS done (event_id TEXT, date TEXT, PRIMARY KEY (event_id, date)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS snoozes (event_id TEXT, date TEXT, due INTEGER NOT NULL, PRIMARY KEY (event_id, date)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS subscriptions (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;

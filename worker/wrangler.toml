@@ -7,7 +7,7 @@ workers_dev = true
 [triggers]
 crons = ["* * * * *"]
 
-# Secrets (wrangler secret put): API_KEY, NTFY_TOPIC, optional NTFY_TOKEN
+# Secrets (wrangler secret put): API_KEY, VAPID_JWK
 [[d1_databases]]
 binding = "DB"
 database_name = "mycalendar"
