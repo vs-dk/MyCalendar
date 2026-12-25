@@ -12,7 +12,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=38">
+    <link rel="stylesheet" href="styles.css?v=39">
 </head>
 <body>
     <div id="app">
@@ -97,7 +97,7 @@
         <!-- Events section (mobile only) -->
         <div id="events-section">
             <div id="events-title-row">
-                <h2 id="events-title">Events</h2>
+                <h2 id="events-title">Events <span id="sync-status"></span></h2>
                 <button id="btn-expand-events" class="event-collapse-btn">expand</button>
             </div>
             <div id="events-toolbar">
@@ -128,7 +128,10 @@
                     <div id="oo-day-grid" class="picker-day-grid">
                         <!-- 31 day buttons rendered by JS -->
                     </div>
-                    <input id="oo-text" type="text" class="event-input" placeholder="Description (optional)" maxlength="30">
+                    <div class="event-input-row">
+                        <input id="oo-text" type="text" class="event-input" placeholder="Description (optional)" maxlength="30">
+                        <input id="oo-time" type="time" class="event-input event-input-time" aria-label="Reminder time (optional)">
+                    </div>
                     <div class="modal-event-actions">
                         <button id="oo-cancel" class="event-btn event-btn-cancel">Cancel</button>
                         <button id="oo-save" class="event-btn event-btn-save">Save</button>
@@ -144,7 +147,10 @@
                     <div id="rec-day-grid" class="picker-day-grid">
                         <!-- 31 day buttons rendered by JS -->
                     </div>
-                    <input id="rec-text" type="text" class="event-input" placeholder="Description (optional)" maxlength="30">
+                    <div class="event-input-row">
+                        <input id="rec-text" type="text" class="event-input" placeholder="Description (optional)" maxlength="30">
+                        <input id="rec-time" type="time" class="event-input event-input-time" aria-label="Reminder time (optional)">
+                    </div>
                     <div class="modal-event-actions">
                         <button id="rec-cancel" class="event-btn event-btn-cancel">Cancel</button>
                         <button id="rec-save" class="event-btn event-btn-save">Save</button>
@@ -182,6 +188,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=24"></script>
+    <script src="app.js?v=25"></script>
 </body>
 </html>

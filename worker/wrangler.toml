@@ -1,0 +1,17 @@
+name = "mycalendar"
+main = "index.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+
+# Every minute; digest and reminder times are resolved in Europe/Madrid by the code
+[triggers]
+crons = ["* * * * *"]
+
+# Secrets (wrangler secret put): API_KEY, NTFY_TOPIC, optional NTFY_TOKEN
+[[d1_databases]]
+binding = "DB"
+database_name = "mycalendar"
+database_id = "34ea30c8-61b9-480c-872d-bfeb7cfd7a07"
+
+[vars]
+BASE_URL = "https://mycalendar.dkoutecky.workers.dev"

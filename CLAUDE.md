@@ -2,28 +2,25 @@
 
 ## Project Overview
 Personal calendar PWA for managing custody schedule (Ella), school holidays, work holidays, notifications and events.
-Hosted on GitHub Pages, syncs data via GitHub API, notifications via ntfy.sh.
+Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + cron), delivered via ntfy.sh.
 
 ## Architecture
 - `index.html` — Single-page app shell
 - `styles.css` — Dark theme styling
-- `app.js` — All app logic: state, rendering, navigation, GitHub sync, events system
+- `app.js` — All app logic: state, rendering, navigation, sync queue, events system
 - `sw.js` — Service worker for PWA (bump `CACHE_NAME` version on every change)
-- `data/markers.json` — Calendar marker data (synced to GitHub via app, read by workflows)
-- `data/events.json` — Events data: one-off + recurring (synced to GitHub via app, read by workflows)
-- `.github/workflows/notify.yml` — Scheduled notifications via GitHub Actions + ntfy.sh
+- `worker/` — Cloudflare Worker: `index.js` (API, notifications, snooze page), `schema.sql`, `wrangler.toml`. Deploy: `cd worker && npx wrangler deploy`
+- `data/` — Legacy JSON from the GitHub-sync era, frozen 2026-12-25. Nothing reads it.
 
 ## Key Technical Details
-- **GitHub sync**: App writes markers.json and events.json directly to GitHub via API on every change.
-- **Notifications**: GitHub Actions cron → reads markers.json + events.json → sends via ntfy.sh (topic: mycalendar).
-- **Cron identification**: Uses `github.event.schedule` to determine notification type — no clock checks.
-- **Timezone**: Europe/Madrid (CET/CEST). Cron times set for CEST; adjust twice yearly for DST.
-- **Local repo vs app**: App commits data files directly to GitHub. Local repo needs `git pull` before `git push`.
+- **Sync**: Every change is an idempotent op in a localStorage queue (`sync-queue`), sent to `POST /ops`. `GET /data` is applied only when the queue is empty. Status shows next to the Events title.
+- **Notifications**: Worker cron runs every minute. Digests at 07:30 (today), 14:30 (school pickup), 20:00 (tomorrow) plus events with a `time`. `sent` table prevents duplicates; failed sends retry each minute.
+- **Keys**: `API_KEY` and `NTFY_TOPIC` are Worker secrets, copy in gitignored `cloudflare_keys.txt`. Each device is set up once by opening the app with `#key=API_KEY`.
+- **Timezone**: Europe/Madrid, resolved in the Worker with Intl. DST needs no changes.
 - **Cache busting**: On every code change, bump `CACHE_NAME` in sw.js AND query strings (`?v=N`) in index.html for styles.css and app.js.
-- **UTF-8 base64**: GitHub API requires base64. Use `utf8ToBase64()`/`base64ToUtf8()` helpers for accented characters.
 - **Desktop view**: 3×4 month grid, events in slide-in panel (left), FAB lock (right), year nav in header.
 - **Mobile view**: Single month with swipe, events section below, expand/collapse calendar.
-- **Events**: One-off (date + text) and recurring (day-of-month + text). Grid-based date pickers (mini-calendar with weekday headers). 24-month rolling window. Filter: ALL/1OFF/REC/DONE.
+- **Events**: One-off (date + text) and recurring (day-of-month + text), both with optional time. Grid-based date pickers (mini-calendar with weekday headers). 24-month rolling window. Filter: ALL/1OFF/REC/DONE.
 
 ## Conventions
 - **Language**: Communicate with user in **Spanish**. Code, commits, comments, and CLAUDE.md in **English**.
@@ -40,10 +37,6 @@ Hosted on GitHub Pages, syncs data via GitHub API, notifications via ntfy.sh.
 - Loves productivity, efficiency, optimization.
 
 ## Common Pitfalls
-- **GitHub Actions cron delay**: Up to ~60min. Never rely on exact execution time. Use `github.event.schedule` to identify notification type.
-- **Dual cron CET/CEST**: Previous approach with duplicate crons caused double sends. Use single cron per notification.
-- **Local/remote desync**: App pushes data files to GitHub independently. Always `git pull --rebase && git push` from local. Will fail otherwise virtually every time.
+- **GitHub Actions cron**: Delays of several hours in practice. Never use it for reminders.
 - **Service worker stale cache**: Forgetting to bump `CACHE_NAME` in sw.js means users see old code. Always bump on every change.
-- **Don't git stash events.json**: Stash can overwrite newer events data synced from the app. Avoid staging `data/` files unless explicitly asked.
 - **Desktop events panel state**: Persisted in localStorage (`events-panel-open`). Panel open/closed survives refresh.
-- **DST cron timing**: Currently set for CEST (summer). Likely misconfigured for winter — needs verification after 2026-03-29 clock change.

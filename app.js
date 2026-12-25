@@ -2,14 +2,6 @@
    MY CALENDAR — Application Logic
    ============================================ */
 
-// ---- UTF-8 safe base64 ----
-function utf8ToBase64(str) {
-    return btoa(unescape(encodeURIComponent(str)));
-}
-function base64ToUtf8(b64) {
-    return decodeURIComponent(escape(atob(b64)));
-}
-
 // ---- Constants ----
 const MONTHS = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -78,6 +70,7 @@ function toggleMarker(key, type) {
         state.markers[key].add(type);
     }
     saveData();
+    pushOp({ t: 'marker', date: key, type, on: getMarkers(key).has(type) });
 }
 
 /** Get the current mode string */
@@ -110,7 +103,6 @@ function saveData() {
         serialized[key] = Array.from(markers);
     }
     localStorage.setItem('custody-calendar-data', JSON.stringify(serialized));
-    markersSync.changed();
 }
 
 function loadData() {
@@ -125,8 +117,6 @@ function loadData() {
     } catch (e) {
         console.warn('Failed to load calendar data:', e);
     }
-    // Also pull from GitHub to stay in sync across devices
-    markersSync.start();
 }
 
 function applyRemoteMarkers(parsed) {
@@ -138,104 +128,91 @@ function applyRemoteMarkers(parsed) {
     if (isDesktop()) renderDesktopView();
 }
 
-// ---- GitHub Sync ----
+// ---- Sync ----
+// Every change is a small idempotent operation, kept in a persistent queue until the
+// server confirms it. Server data is only applied when nothing is waiting to be sent.
 
-const GITHUB_REPO = 'vs-dk/MyCalendar';
-const GITHUB_FILE = 'data/markers.json';
+const API_URL = 'https://mycalendar.dkoutecky.workers.dev';
+const QUEUE_KEY = 'sync-queue';
+const sync = { timer: null, running: false };
 
-function getGitHubToken() {
-    return localStorage.getItem('github-token');
-}
+const readQueue = () => JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+const writeQueue = (ops) => localStorage.setItem(QUEUE_KEY, JSON.stringify(ops));
 
-function setGitHubToken(token) {
-    localStorage.setItem('github-token', token);
-}
-
-// One queue per file: groups rapid changes and never runs two uploads at once.
-// The pending flag survives reloads, so unsaved local data is never overwritten by GitHub.
-function createSync(file, storageKey, message, applyRemote) {
-    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${file}`;
-    const pendingKey = `${storageKey}-pending`;
-    const isPending = () => localStorage.getItem(pendingKey) !== null;
-    let timer = null;
-    let uploading = false;
-
-    const request = (options = {}) => fetch(url, {
+async function api(path, options = {}) {
+    const res = await fetch(API_URL + path, {
         ...options,
-        cache: 'no-store', // GitHub allows 60s caching, which returns stale SHAs
-        headers: { 'Authorization': `token ${getGitHubToken()}`, 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('api-key')}`, 'Content-Type': 'application/json' },
     });
-
-    async function putLatest() {
-        for (let attempt = 0; attempt < 4; attempt++) {
-            if (attempt) await new Promise((r) => setTimeout(r, 500 * attempt));
-            const getRes = await request();
-            if (!getRes.ok && getRes.status !== 404) throw new Error(`GET ${getRes.status}`);
-            const sha = getRes.ok ? (await getRes.json()).sha : undefined;
-
-            // Read as late as possible so the newest changes are included
-            const version = localStorage.getItem(pendingKey);
-            const data = JSON.parse(localStorage.getItem(storageKey));
-            const putRes = await request({
-                method: 'PUT',
-                body: JSON.stringify({ message, content: utf8ToBase64(JSON.stringify(data, null, 2)), sha }),
-            });
-            if (putRes.ok) return version;
-            if (putRes.status !== 409) throw new Error(`PUT ${putRes.status}`);
-        }
-        throw new Error('too many conflicts');
-    }
-
-    async function flush() {
-        clearTimeout(timer);
-        if (uploading || !isPending() || !getGitHubToken()) return;
-        uploading = true;
-        try {
-            while (isPending()) {
-                const version = await putLatest();
-                if (localStorage.getItem(pendingKey) === version) localStorage.removeItem(pendingKey);
-            }
-        } catch (e) {
-            console.warn(`Sync of ${file} failed, will retry:`, e);
-            clearTimeout(timer);
-            timer = setTimeout(flush, 30000);
-        } finally {
-            uploading = false;
-        }
-    }
-
-    function changed() {
-        if (!getGitHubToken()) return;
-        localStorage.setItem(pendingKey, generateId());
-        clearTimeout(timer);
-        timer = setTimeout(flush, 800);
-    }
-
-    async function start() {
-        if (!getGitHubToken()) return;
-        if (isPending()) return flush();
-        const before = localStorage.getItem(storageKey);
-        try {
-            const res = await request();
-            if (!res.ok) return;
-            const parsed = JSON.parse(base64ToUtf8((await res.json()).content));
-            // Skip if the user changed something while this was loading
-            if (isPending() || localStorage.getItem(storageKey) !== before) return;
-            localStorage.setItem(storageKey, JSON.stringify(parsed));
-            applyRemote(parsed);
-        } catch (e) {
-            console.warn(`Load of ${file} failed, using local data:`, e);
-        }
-    }
-
-    // Upload right away when leaving; retry when coming back or online
-    document.addEventListener('visibilitychange', flush);
-    window.addEventListener('online', flush);
-
-    return { changed, start };
+    if (!res.ok) throw new Error(`${path} ${res.status}`);
+    return res.json();
 }
 
-const markersSync = createSync(GITHUB_FILE, 'custody-calendar-data', 'sync markers', applyRemoteMarkers);
+function pushOp(op) {
+    writeQueue([...readQueue(), { ...op, op: generateId() }]);
+    scheduleSync(300);
+}
+
+function scheduleSync(delay) {
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(syncNow, delay);
+}
+
+function setSyncStatus(text) {
+    document.getElementById('sync-status').textContent = text;
+}
+
+async function syncNow() {
+    if (sync.running) return;
+    if (!localStorage.getItem('api-key')) return setSyncStatus('no key');
+    clearTimeout(sync.timer);
+    sync.running = true;
+    try {
+        for (;;) {
+            const ops = readQueue().slice(0, 100);
+            if (ops.length) {
+                await api('/ops', { method: 'POST', body: JSON.stringify({ ops }) });
+                const sent = new Set(ops.map((o) => o.op));
+                writeQueue(readQueue().filter((o) => !sent.has(o.op)));
+                continue;
+            }
+            const data = await api('/data');
+            if (readQueue().length) continue; // changed while loading
+            applyRemote(data);
+            break;
+        }
+        setSyncStatus('');
+    } catch (e) {
+        console.warn('Sync failed, will retry:', e);
+        setSyncStatus(e.message.endsWith(' 401') ? 'wrong key' : 'not synced');
+        scheduleSync(30000);
+    } finally {
+        sync.running = false;
+    }
+}
+
+function applyRemote(data) {
+    const markers = JSON.stringify(data.markers);
+    const events = JSON.stringify({ oneoff: data.oneoff, recurring: data.recurring });
+    // Skip rendering when nothing changed
+    if (markers === localStorage.getItem('custody-calendar-data') && events === localStorage.getItem('calendar-events')) return;
+
+    state.markers = {};
+    for (const [key, arr] of Object.entries(data.markers)) {
+        state.markers[key] = new Set(arr);
+    }
+    eventsState.oneoff = data.oneoff;
+    eventsState.recurring = data.recurring;
+    localStorage.setItem('custody-calendar-data', markers);
+    localStorage.setItem('calendar-events', events);
+    renderCalendar();
+    renderEventsList();
+    if (isDesktop()) renderDesktopView();
+}
+
+document.addEventListener('visibilitychange', syncNow);
+window.addEventListener('online', syncNow);
 
 // ---- Rendering ----
 
@@ -847,14 +824,11 @@ function initDesktopEvents() {
 // ---- Init ----
 
 function init() {
-    // Check for token in URL (one-time setup)
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
-    if (token) {
-        setGitHubToken(token);
-        // Clean URL
+    // Access key in the URL hash (one-time setup per device): #key=...
+    const key = new URLSearchParams(window.location.hash.slice(1)).get('key');
+    if (key) {
+        localStorage.setItem('api-key', key);
         window.history.replaceState({}, '', window.location.pathname);
-        console.log('GitHub token saved');
     }
 
     loadData();
@@ -879,13 +853,12 @@ function init() {
 //  EVENTS SYSTEM (One-off & Recurring)
 // ============================================
 
-const GITHUB_EVENTS_FILE = 'data/events.json';
 const FILTER_STATES = ['all', 'oo', 'rec', 'completed'];
 const FILTER_LABELS = { all: 'ALL', oo: '1 OFF', rec: 'REC', completed: 'DONE' };
 
 const eventsState = {
-    oneoff: [],      // {id, date, text, completed}
-    recurring: [],   // {id, day, text, completed: [dates]}
+    oneoff: [],      // {id, date, time, text, completed}
+    recurring: [],   // {id, day, time, text, completed: [dates]}
     filterIndex: 0,
     expanded: false,  // true = 12 months view
     deleteConfirmId: null,
@@ -909,12 +882,14 @@ const evDom = {
     ooMonthGrid: document.getElementById('oo-month-grid'),
     ooDayGrid: document.getElementById('oo-day-grid'),
     ooText: document.getElementById('oo-text'),
+    ooTime: document.getElementById('oo-time'),
     ooSave: document.getElementById('oo-save'),
     ooCancel: document.getElementById('oo-cancel'),
     // REC modal
     recOverlay: document.getElementById('modal-rec-overlay'),
     recDayGrid: document.getElementById('rec-day-grid'),
     recText: document.getElementById('rec-text'),
+    recTime: document.getElementById('rec-time'),
     recSave: document.getElementById('rec-save'),
     recCancel: document.getElementById('rec-cancel'),
     // Detail modal
@@ -949,6 +924,11 @@ function formatDateShort(dateStr) {
     return `${d} ${MONTHS_SHORT[m - 1]}`;
 }
 
+/** Event text with its optional time in front */
+function withTime(ev) {
+    return ev.time ? `${ev.time} ${ev.text}` : ev.text;
+}
+
 function daysInMonthNum(year, month) {
     return new Date(year, month, 0).getDate();
 }
@@ -958,7 +938,7 @@ function getEventsForDate(dateStr) {
     const events = [];
     for (const ev of eventsState.oneoff) {
         if (ev.date === dateStr && !ev.completed) {
-            events.push({ type: 'oo', text: ev.text });
+            events.push({ type: 'oo', text: withTime(ev) });
         }
     }
     const [y, m, d] = dateStr.split('-').map(Number);
@@ -968,7 +948,7 @@ function getEventsForDate(dateStr) {
         if (actualDay === d) {
             const isCompleted = (ev.completed || []).includes(dateStr);
             if (!isCompleted) {
-                events.push({ type: 'rec', text: ev.text });
+                events.push({ type: 'rec', text: withTime(ev) });
             }
         }
     }
@@ -983,7 +963,6 @@ function saveEvents() {
         recurring: eventsState.recurring,
     };
     localStorage.setItem('calendar-events', JSON.stringify(data));
-    eventsSync.changed();
 }
 
 function loadEvents() {
@@ -997,16 +976,7 @@ function loadEvents() {
     } catch (e) {
         console.warn('Failed to load events:', e);
     }
-    eventsSync.start();
 }
-
-function applyRemoteEvents(parsed) {
-    eventsState.oneoff = parsed.oneoff || [];
-    eventsState.recurring = parsed.recurring || [];
-    renderEventsList();
-}
-
-const eventsSync = createSync(GITHUB_EVENTS_FILE, 'calendar-events', 'sync events', applyRemoteEvents);
 
 // ---- Generate flat list of events for display ----
 
@@ -1059,12 +1029,12 @@ function getEventsList() {
 
                 if (filter === 'completed') {
                     if (isCompleted) {
-                        items.push({ id: ev.id, date: instanceDate, text: ev.text, type: 'rec', sortDate: instanceDate, recId: ev.id, completed: true });
+                        items.push({ id: ev.id, date: instanceDate, time: ev.time, text: ev.text, type: 'rec', sortDate: instanceDate, recId: ev.id, completed: true });
                     }
                 } else {
                     const minDate = ev.createdAt || '0000-01-01';
                     if (!isCompleted && instanceDate >= minDate && instanceDate <= maxDate) {
-                        items.push({ id: ev.id, date: instanceDate, text: ev.text, type: 'rec', sortDate: instanceDate, recId: ev.id, completed: false });
+                        items.push({ id: ev.id, date: instanceDate, time: ev.time, text: ev.text, type: 'rec', sortDate: instanceDate, recId: ev.id, completed: false });
                     }
                 }
 
@@ -1077,7 +1047,7 @@ function getEventsList() {
     if (filter === 'completed') {
         items.sort((a, b) => b.sortDate.localeCompare(a.sortDate)); // newest first
     } else {
-        items.sort((a, b) => a.sortDate.localeCompare(b.sortDate)); // chronological
+        items.sort((a, b) => (a.sortDate + (a.time || '')).localeCompare(b.sortDate + (b.time || ''))); // chronological
     }
 
     return items;
@@ -1152,7 +1122,7 @@ function renderEventsList() {
 
         const textSpan = document.createElement('span');
         textSpan.className = 'event-row-text';
-        textSpan.textContent = item.text || '(no description)';
+        textSpan.textContent = withTime(item) || '(no description)';
 
         const actions = document.createElement('div');
         actions.className = 'event-row-actions';
@@ -1216,6 +1186,10 @@ function renderEventsList() {
 
 // ---- Event actions ----
 
+function pushDone(item, on) {
+    pushOp({ t: 'done', id: item.id, date: item.type === 'oo' ? '' : item.date, on });
+}
+
 function completeEvent(item) {
     if (item.type === 'oo') {
         const ev = eventsState.oneoff.find(e => e.id === item.id);
@@ -1230,6 +1204,7 @@ function completeEvent(item) {
         }
     }
     saveEvents();
+    pushDone(item, true);
     renderEventsList();
     if (isDesktop()) renderDesktopView(); else renderCalendar();
 }
@@ -1245,6 +1220,7 @@ function undoComplete(item) {
         }
     }
     saveEvents();
+    pushDone(item, false);
     renderEventsList();
     if (isDesktop()) renderDesktopView(); else renderCalendar();
 }
@@ -1298,6 +1274,7 @@ function handleDelete(item, btn) {
         }
         eventsState.deleteConfirmId = null;
         saveEvents();
+        pushOp({ t: 'delete', id: item.id });
         renderEventsList();
         if (isDesktop()) renderDesktopView(); else renderCalendar();
     } else {
@@ -1331,6 +1308,7 @@ function openDetailModal(item) {
         renderOOMonthGrid();
         renderOODayGrid();
         evDom.ooText.value = item.text || '';
+        evDom.ooTime.value = item.time || '';
         evDom.ooOverlay.classList.remove('hidden');
         requestAnimationFrame(() => evDom.ooOverlay.classList.add('visible'));
     } else {
@@ -1340,6 +1318,7 @@ function openDetailModal(item) {
             recPick.day = ev.day;
             renderRECDayGrid();
             evDom.recText.value = ev.text || '';
+            evDom.recTime.value = ev.time || '';
         }
         evDom.recOverlay.classList.remove('hidden');
         requestAnimationFrame(() => evDom.recOverlay.classList.add('visible'));
@@ -1406,6 +1385,7 @@ function populateOOModal() {
     renderOOMonthGrid();
     renderOODayGrid();
     evDom.ooText.value = '';
+    evDom.ooTime.value = '';
 }
 
 function openOOModal() {
@@ -1424,24 +1404,18 @@ function closeOOModal() {
 function saveOO() {
     const date = `${ooPick.year}-${String(ooPick.month).padStart(2, '0')}-${String(ooPick.day).padStart(2, '0')}`;
     const text = evDom.ooText.value.trim();
+    const time = evDom.ooTime.value || null;
 
-    if (editingEvent && editingEvent.type === 'oo') {
-        const ev = eventsState.oneoff.find(e => e.id === editingEvent.id);
-        if (ev) {
-            ev.date = date;
-            ev.text = text;
-        }
-        editingEvent = null;
+    let ev = editingEvent && eventsState.oneoff.find(e => e.id === editingEvent.id);
+    if (ev) {
+        Object.assign(ev, { date, time, text });
     } else {
-        eventsState.oneoff.push({
-            id: generateId(),
-            date,
-            text,
-            completed: false,
-        });
+        ev = { id: generateId(), date, time, text, completed: false };
+        eventsState.oneoff.push(ev);
     }
 
     saveEvents();
+    pushOp({ t: 'event', kind: 'oo', id: ev.id, date, time, text });
     closeOOModal();
     renderEventsList();
     if (isDesktop()) renderDesktopView(); else renderCalendar();
@@ -1469,6 +1443,7 @@ function populateRECModal() {
     recPick.day = 1;
     renderRECDayGrid();
     evDom.recText.value = '';
+    evDom.recTime.value = '';
 }
 
 function openRECModal() {
@@ -1487,25 +1462,18 @@ function closeRECModal() {
 function saveREC() {
     const day = recPick.day;
     const text = evDom.recText.value.trim();
+    const time = evDom.recTime.value || null;
 
-    if (editingEvent && editingEvent.type === 'rec') {
-        const ev = eventsState.recurring.find(e => e.id === editingEvent.id);
-        if (ev) {
-            ev.day = day;
-            ev.text = text;
-        }
-        editingEvent = null;
+    let ev = editingEvent && eventsState.recurring.find(e => e.id === editingEvent.id);
+    if (ev) {
+        Object.assign(ev, { day, time, text });
     } else {
-        eventsState.recurring.push({
-            id: generateId(),
-            day,
-            text,
-            completed: [],
-            createdAt: todayStr(),
-        });
+        ev = { id: generateId(), day, time, text, completed: [], createdAt: todayStr() };
+        eventsState.recurring.push(ev);
     }
 
     saveEvents();
+    pushOp({ t: 'event', kind: 'rec', id: ev.id, day, time, text, createdAt: ev.createdAt });
     closeRECModal();
     renderEventsList();
     if (isDesktop()) renderDesktopView(); else renderCalendar();
@@ -1563,3 +1531,4 @@ init();
 loadEvents();
 initEventsListeners();
 renderEventsList();
+syncNow();

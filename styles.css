@@ -565,6 +565,11 @@ html, body {
     text-transform: uppercase;
 }
 
+#sync-status {
+    color: var(--color-lock-locked);
+    margin-left: 6px;
+}
+
 .event-collapse-btn {
     background: none;
     border: none;
@@ -988,6 +993,17 @@ html, body {
     margin-bottom: 16px;
     outline: none;
     transition: border-color var(--transition-fast);
+}
+
+.event-input-row {
+    display: flex;
+    gap: 8px;
+}
+
+.event-input-time {
+    width: 112px;
+    flex-shrink: 0;
+    color-scheme: dark;
 }
 
 .event-input:focus {
