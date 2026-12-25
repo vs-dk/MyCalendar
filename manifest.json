@@ -1,6 +1,6 @@
 {
-    "name": "MyCalendar",
-    "short_name": "MyCalendar",
+    "name": "Calendar",
+    "short_name": "Calendar",
     "description": "Personal calendar with holiday tracking",
     "start_url": "./",
     "display": "standalone",
