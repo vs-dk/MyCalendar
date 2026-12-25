@@ -453,7 +453,7 @@ function showEventTooltip(cell, events, col) {
     for (const ev of events) {
         const line = document.createElement('div');
         line.className = 'event-tooltip-line';
-        const dot = ev.type === 'oo' ? '\uD83D\uDFE3' : '\uD83D\uDD34'; // 🟣 or 🔴
+        const dot = ev.type === 'oo' ? '🟤' : '⚪';
         line.textContent = dot + ' ' + (ev.text || '(no description)');
         tooltip.appendChild(line);
     }

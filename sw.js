@@ -3,7 +3,7 @@
    Handles offline caching for PWA installability
    ============================================ */
 
-const CACHE_NAME = 'custody-calendar-v47';
+const CACHE_NAME = 'custody-calendar-v48';
 const ASSETS = [
     './',
     './index.html',
