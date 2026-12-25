@@ -110,7 +110,7 @@ function saveData() {
         serialized[key] = Array.from(markers);
     }
     localStorage.setItem('custody-calendar-data', JSON.stringify(serialized));
-    syncToGitHub(serialized);
+    markersSync.changed();
 }
 
 function loadData() {
@@ -126,37 +126,16 @@ function loadData() {
         console.warn('Failed to load calendar data:', e);
     }
     // Also pull from GitHub to stay in sync across devices
-    loadFromGitHub();
+    markersSync.start();
 }
 
-async function loadFromGitHub() {
-    const token = getGitHubToken();
-    if (!token) return;
-
-    try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_FILE}`, {
-            headers: { 'Authorization': `token ${token}` }
-        });
-        if (!res.ok) return;
-
-        const data = await res.json();
-        const parsed = JSON.parse(base64ToUtf8(data.content));
-
-        // Replace local data with GitHub data (GitHub is source of truth)
-        state.markers = {};
-        for (const [key, arr] of Object.entries(parsed)) {
-            state.markers[key] = new Set(arr);
-        }
-
-        // Update localStorage to match
-        localStorage.setItem('custody-calendar-data', JSON.stringify(parsed));
-
-        // Re-render with fresh data
-        renderCalendar();
-        if (isDesktop()) renderDesktopView();
-    } catch (e) {
-        console.warn('GitHub load failed, using local data:', e);
+function applyRemoteMarkers(parsed) {
+    state.markers = {};
+    for (const [key, arr] of Object.entries(parsed)) {
+        state.markers[key] = new Set(arr);
     }
+    renderCalendar();
+    if (isDesktop()) renderDesktopView();
 }
 
 // ---- GitHub Sync ----
@@ -172,40 +151,91 @@ function setGitHubToken(token) {
     localStorage.setItem('github-token', token);
 }
 
-async function syncToGitHub(data) {
-    const token = getGitHubToken();
-    if (!token) return;
+// One queue per file: groups rapid changes and never runs two uploads at once.
+// The pending flag survives reloads, so unsaved local data is never overwritten by GitHub.
+function createSync(file, storageKey, message, applyRemote) {
+    const url = `https://api.github.com/repos/${GITHUB_REPO}/contents/${file}`;
+    const pendingKey = `${storageKey}-pending`;
+    const isPending = () => localStorage.getItem(pendingKey) !== null;
+    let timer = null;
+    let uploading = false;
 
-    try {
-        // Get current file SHA (needed for updates)
-        let sha = null;
-        const getRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_FILE}`, {
-            headers: { 'Authorization': `token ${token}` }
-        });
-        if (getRes.ok) {
-            const existing = await getRes.json();
-            sha = existing.sha;
+    const request = (options = {}) => fetch(url, {
+        ...options,
+        cache: 'no-store', // GitHub allows 60s caching, which returns stale SHAs
+        headers: { 'Authorization': `token ${getGitHubToken()}`, 'Content-Type': 'application/json' },
+    });
+
+    async function putLatest() {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            if (attempt) await new Promise((r) => setTimeout(r, 500 * attempt));
+            const getRes = await request();
+            if (!getRes.ok && getRes.status !== 404) throw new Error(`GET ${getRes.status}`);
+            const sha = getRes.ok ? (await getRes.json()).sha : undefined;
+
+            // Read as late as possible so the newest changes are included
+            const version = localStorage.getItem(pendingKey);
+            const data = JSON.parse(localStorage.getItem(storageKey));
+            const putRes = await request({
+                method: 'PUT',
+                body: JSON.stringify({ message, content: utf8ToBase64(JSON.stringify(data, null, 2)), sha }),
+            });
+            if (putRes.ok) return version;
+            if (putRes.status !== 409) throw new Error(`PUT ${putRes.status}`);
         }
-
-        // Write file
-        const body = {
-            message: 'sync markers',
-            content: utf8ToBase64(JSON.stringify(data, null, 2)),
-        };
-        if (sha) body.sha = sha;
-
-        await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_FILE}`, {
-            method: 'PUT',
-            headers: {
-                'Authorization': `token ${token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
-        });
-    } catch (e) {
-        console.warn('GitHub sync failed:', e);
+        throw new Error('too many conflicts');
     }
+
+    async function flush() {
+        clearTimeout(timer);
+        if (uploading || !isPending() || !getGitHubToken()) return;
+        uploading = true;
+        try {
+            while (isPending()) {
+                const version = await putLatest();
+                if (localStorage.getItem(pendingKey) === version) localStorage.removeItem(pendingKey);
+            }
+        } catch (e) {
+            console.warn(`Sync of ${file} failed, will retry:`, e);
+            clearTimeout(timer);
+            timer = setTimeout(flush, 30000);
+        } finally {
+            uploading = false;
+        }
+    }
+
+    function changed() {
+        if (!getGitHubToken()) return;
+        localStorage.setItem(pendingKey, generateId());
+        clearTimeout(timer);
+        timer = setTimeout(flush, 800);
+    }
+
+    async function start() {
+        if (!getGitHubToken()) return;
+        if (isPending()) return flush();
+        const before = localStorage.getItem(storageKey);
+        try {
+            const res = await request();
+            if (!res.ok) return;
+            const parsed = JSON.parse(base64ToUtf8((await res.json()).content));
+            // Skip if the user changed something while this was loading
+            if (isPending() || localStorage.getItem(storageKey) !== before) return;
+            localStorage.setItem(storageKey, JSON.stringify(parsed));
+            applyRemote(parsed);
+        } catch (e) {
+            console.warn(`Load of ${file} failed, using local data:`, e);
+        }
+    }
+
+    // Upload right away when leaving; retry when coming back or online
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('online', flush);
+
+    return { changed, start };
 }
+
+const markersSync = createSync(GITHUB_FILE, 'custody-calendar-data', 'sync markers', applyRemoteMarkers);
 
 // ---- Rendering ----
 
@@ -953,7 +983,7 @@ function saveEvents() {
         recurring: eventsState.recurring,
     };
     localStorage.setItem('calendar-events', JSON.stringify(data));
-    syncEventsToGitHub(data);
+    eventsSync.changed();
 }
 
 function loadEvents() {
@@ -967,64 +997,16 @@ function loadEvents() {
     } catch (e) {
         console.warn('Failed to load events:', e);
     }
-    loadEventsFromGitHub();
+    eventsSync.start();
 }
 
-async function loadEventsFromGitHub() {
-    const token = getGitHubToken();
-    if (!token) return;
-
-    try {
-        const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_EVENTS_FILE}`, {
-            headers: { 'Authorization': `token ${token}` }
-        });
-        if (!res.ok) return;
-
-        const data = await res.json();
-        const parsed = JSON.parse(base64ToUtf8(data.content));
-
-        eventsState.oneoff = parsed.oneoff || [];
-        eventsState.recurring = parsed.recurring || [];
-
-        localStorage.setItem('calendar-events', JSON.stringify(parsed));
-        renderEventsList();
-    } catch (e) {
-        console.warn('GitHub events load failed, using local data:', e);
-    }
+function applyRemoteEvents(parsed) {
+    eventsState.oneoff = parsed.oneoff || [];
+    eventsState.recurring = parsed.recurring || [];
+    renderEventsList();
 }
 
-async function syncEventsToGitHub(data) {
-    const token = getGitHubToken();
-    if (!token) return;
-
-    try {
-        let sha = null;
-        const getRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_EVENTS_FILE}`, {
-            headers: { 'Authorization': `token ${token}` }
-        });
-        if (getRes.ok) {
-            const existing = await getRes.json();
-            sha = existing.sha;
-        }
-
-        const body = {
-            message: 'sync events',
-            content: utf8ToBase64(JSON.stringify(data, null, 2)),
-        };
-        if (sha) body.sha = sha;
-
-        await fetch(`https://api.github.com/repos/${GITHUB_REPO}/contents/${GITHUB_EVENTS_FILE}`, {
-            method: 'PUT',
-            headers: {
-                'Authorization': `token ${token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
-        });
-    } catch (e) {
-        console.warn('GitHub events sync failed:', e);
-    }
-}
+const eventsSync = createSync(GITHUB_EVENTS_FILE, 'calendar-events', 'sync events', applyRemoteEvents);
 
 // ---- Generate flat list of events for display ----
 
