@@ -9,7 +9,7 @@ Hosted on GitHub Pages. Data and notifications run on a Cloudflare Worker (D1 + 
 - `styles.css` — Dark theme styling
 - `app.js` — All app logic: state, rendering, navigation, sync queue, events system
 - `sw.js` — Service worker for PWA (bump `CACHE_NAME` version on every change)
-- `worker/` — Cloudflare Worker: `index.js` (API, notifications, snooze page), `schema.sql`, `wrangler.toml`. Deploy: `cd worker && npx wrangler deploy`
+- `worker/` — Cloudflare Worker: `index.js` (API, notifications), `schema.sql`, `wrangler.toml`. Deploy: `cd worker && npx wrangler deploy`
 - `data/` — Legacy JSON from the GitHub-sync era, frozen 2026-12-25. Nothing reads it.
 
 ## Key Technical Details

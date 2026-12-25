@@ -856,14 +856,15 @@ function initDesktopEvents() {
 
 // ---- Init ----
 
-function init() {
-    // Access key in the URL hash (one-time setup per device): #key=...
-    const key = new URLSearchParams(window.location.hash.slice(1)).get('key');
-    if (key) {
-        localStorage.setItem('api-key', key);
-        window.history.replaceState({}, '', window.location.pathname);
-    }
+function readHash() {
+    // URL hash: #key=... (one-time setup per device) or #snooze=id&date=... (from a notification)
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    if (hash.has('key')) localStorage.setItem('api-key', hash.get('key'));
+    if (window.location.hash) window.history.replaceState({}, '', window.location.pathname);
+    return hash;
+}
 
+function init() {
     loadData();
     initEvents();
     renderAll();
@@ -1559,10 +1560,58 @@ function initEventsListeners() {
     // Detail modal is no longer used — events open in OO/REC modals for editing
 }
 
+// ---- Snooze modal (opened from a notification) ----
+
+const SNOOZE_OPTIONS = { 15: '15 min', 30: '30 min', 60: '1 h', 120: '2 h' };
+
+const snoozeDom = {
+    overlay: document.getElementById('modal-snooze-overlay'),
+    title: document.getElementById('snooze-title'),
+    grid: document.getElementById('snooze-grid'),
+};
+
+function openSnoozeModal(id, date) {
+    const ev = [...eventsState.oneoff, ...eventsState.recurring].find(e => e.id === id);
+    snoozeDom.title.textContent = (ev && withTime(ev)) || 'Snooze';
+    snoozeDom.grid.innerHTML = '';
+    for (const [minutes, label] of Object.entries(SNOOZE_OPTIONS)) {
+        const btn = document.createElement('button');
+        btn.className = 'snooze-btn';
+        btn.textContent = label;
+        btn.addEventListener('click', () => {
+            const due = Date.now() + minutes * 60000;
+            pushOp({ t: 'snooze', id, date, due });
+            snoozeDom.title.textContent = `Snoozed until ${new Date(due).toTimeString().slice(0, 5)}`;
+            snoozeDom.grid.innerHTML = '';
+            setTimeout(closeSnoozeModal, 1500);
+        });
+        snoozeDom.grid.appendChild(btn);
+    }
+    snoozeDom.overlay.classList.remove('hidden');
+    requestAnimationFrame(() => snoozeDom.overlay.classList.add('visible'));
+}
+
+function closeSnoozeModal() {
+    snoozeDom.overlay.classList.remove('visible');
+    setTimeout(() => snoozeDom.overlay.classList.add('hidden'), 250);
+}
+
+function initSnooze(hash) {
+    snoozeDom.overlay.addEventListener('click', (e) => { if (e.target === snoozeDom.overlay) closeSnoozeModal(); });
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', (e) => {
+            if (e.data.snooze) openSnoozeModal(e.data.snooze.id, e.data.snooze.date);
+        });
+    }
+    if (hash.has('snooze')) openSnoozeModal(hash.get('snooze'), hash.get('date'));
+}
+
 // Start the app
+const startHash = readHash();
 init();
 loadEvents();
 initEventsListeners();
 renderEventsList();
 syncNow();
 initPush();
+initSnooze(startHash);

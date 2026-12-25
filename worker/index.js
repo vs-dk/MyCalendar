@@ -6,7 +6,6 @@ const DIGESTS = [
 ];
 const DIGEST_WINDOW = 2 * 3600e3;    // how long a failed send keeps retrying
 const REMINDER_WINDOW = 12 * 3600e3;
-const SNOOZE_MINUTES = [15, 30, 60, 120];
 const MARKER_TYPES = ['custody', 'school', 'work'];
 const CORS = {
     'Access-Control-Allow-Origin': '*',
@@ -90,6 +89,9 @@ function opStatements(db, op, now) {
             db.prepare(op.on ? 'INSERT OR IGNORE INTO done VALUES (?, ?)' : 'DELETE FROM done WHERE event_id = ? AND date = ?').bind(op.id, op.date),
             db.prepare('DELETE FROM snoozes WHERE event_id = ? AND (date = ? OR ? = \'\')').bind(op.id, op.date, op.date),
         ];
+    }
+    if (op.t === 'snooze' && DATE_RE.test(op.date) && Number.isInteger(op.due)) {
+        return [db.prepare('INSERT OR REPLACE INTO snoozes VALUES (?, ?, ?)').bind(op.id, op.date, op.due)];
     }
     return [];
 }
@@ -177,7 +179,9 @@ async function sendReminder(env, ev, date) {
         title: ev.text || 'Reminder',
         body: ev.time || '',
         tag: `${ev.id}|${date}`,
-        url: `${env.BASE_URL}/s?e=${encodeURIComponent(ev.id)}&d=${date}&k=${await sign(env, ev.id, date)}`,
+        id: ev.id,
+        date,
+        url: `${env.BASE_URL}/done?e=${encodeURIComponent(ev.id)}&d=${date}&k=${await sign(env, ev.id, date)}`,
     });
 }
 
@@ -250,49 +254,22 @@ async function runMinute(env, now) {
     }
 }
 
-// ---- Snooze page (opened from the notification) ----
+// ---- Done button (signed link, called by the service worker) ----
 
-const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-
-function page(title, body = '') {
-    return new Response(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#1a1a1a"><title>MyCalendar</title><style>
-body{background:#1a1a1a;color:#909090;font:16px system-ui,sans-serif;max-width:340px;margin:18vh auto 0;padding:0 20px;text-align:center}
-h1{font-size:18px;font-weight:500;margin-bottom:28px;overflow-wrap:anywhere}form{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-button{background:#252525;color:#909090;border:1px solid #333;border-radius:8px;padding:18px 0;font:inherit}button:active{background:#333}.done{grid-column:1/3;color:#40b060}
-</style></head><body><h1>${escapeHtml(title)}</h1>${body}</body></html>`, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
-    });
-}
-
-async function handleSnooze(request, env, url) {
+async function handleDone(env, url) {
     const id = url.searchParams.get('e') || '';
     const date = url.searchParams.get('d') || '';
     if (url.searchParams.get('k') !== await sign(env, id, date)) return new Response('Forbidden', { status: 403 });
-    const ev = await env.DB.prepare('SELECT * FROM events WHERE id = ?').bind(id).first();
-    if (!ev) return page('This event no longer exists');
-
-    if (request.method !== 'POST') {
-        const label = (m) => (m < 60 ? `${m} min` : `${m / 60} h`);
-        return page(`${ev.time ? ev.time + ' · ' : ''}${ev.text || 'Reminder'}`, `<form method="post">${SNOOZE_MINUTES.map((m) => `<button name="m" value="${m}">${label(m)}</button>`).join('')}<button class="done" name="done" value="1">Done</button></form>`);
-    }
-
-    const form = url.searchParams.has('done') ? url.searchParams : new URLSearchParams(await request.text());
-    if (form.get('done')) {
-        await env.DB.batch(opStatements(env.DB, { t: 'done', id, date: doneDate(ev, date), on: true }, Date.now()));
-        return page('Done ✓');
-    }
-    const minutes = Number(form.get('m'));
-    if (!SNOOZE_MINUTES.includes(minutes)) return new Response('Bad request', { status: 400 });
-    const due = Date.now() + minutes * 60e3;
-    await env.DB.prepare('INSERT OR REPLACE INTO snoozes VALUES (?, ?, ?)').bind(id, date, due).run();
-    return page(`Snoozed until ${madrid(due).slice(11)}`);
+    const ev = await env.DB.prepare('SELECT kind FROM events WHERE id = ?').bind(id).first();
+    if (ev) await env.DB.batch(opStatements(env.DB, { t: 'done', id, date: doneDate(ev, date), on: true }, Date.now()));
+    return new Response('ok');
 }
 
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
         if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
-        if (url.pathname === '/s') return handleSnooze(request, env, url);
+        if (url.pathname === '/done' && request.method === 'POST') return handleDone(env, url);
 
         const json = (body, status = 200) => Response.json(body, { status, headers: { ...CORS, 'Cache-Control': 'no-store' } });
         if (!env.API_KEY || request.headers.get('Authorization') !== `Bearer ${env.API_KEY}`) return json({ error: 'unauthorized' }, 401);

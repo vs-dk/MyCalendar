@@ -999,6 +999,27 @@ html, body {
     transition: border-color var(--transition-fast);
 }
 
+#snooze-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.snooze-btn {
+    background: #2a2a2a;
+    border: 1px solid #3a3a3a;
+    border-radius: 8px;
+    color: #b0b0b0;
+    font-family: var(--font-family);
+    font-size: 0.9rem;
+    padding: 18px 0;
+    cursor: pointer;
+}
+
+.snooze-btn:active {
+    background: #383838;
+}
+
 .event-input-row {
     display: flex;
     gap: 8px;

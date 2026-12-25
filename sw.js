@@ -3,7 +3,7 @@
    Handles offline caching for PWA installability
    ============================================ */
 
-const CACHE_NAME = 'custody-calendar-v45';
+const CACHE_NAME = 'custody-calendar-v46';
 const ASSETS = [
     './',
     './index.html',
@@ -60,30 +60,37 @@ self.addEventListener('fetch', (event) => {
     );
 });
 
-// Push — reminders carry a url (signed Done/Snooze link), digests don't
+// Push — reminders carry id, date and url (signed Done link), digests don't
 self.addEventListener('push', (event) => {
-    const { title, body, tag, url } = event.data.json();
+    const { title, body, tag, id, date, url } = event.data.json();
     event.waitUntil(self.registration.showNotification(title, {
         body,
         tag,
         renotify: true,
         requireInteraction: true,
         icon: './icon-192.png',
-        data: { url },
+        data: { id, date, url },
         actions: url ? [{ action: 'done', title: 'Done' }, { action: 'snooze', title: 'Snooze' }] : [],
     }));
 });
+
+/** Focus the running app or start it, optionally with the snooze dialog open */
+async function openApp(snooze) {
+    const [client] = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (!client) return self.clients.openWindow(snooze ? `./#${new URLSearchParams({ snooze: snooze.id, date: snooze.date })}` : './');
+    if (snooze) client.postMessage({ snooze });
+    return client.focus();
+}
 
 self.addEventListener('notificationclick', (event) => {
     const { title, body, tag, data } = event.notification;
     event.notification.close();
     if (event.action === 'done') {
-        event.waitUntil(fetch(`${data.url}&done=1`, { method: 'POST', mode: 'no-cors' })
+        event.waitUntil(fetch(data.url, { method: 'POST', mode: 'no-cors' })
             .catch(() => self.registration.showNotification(`Not marked as done: ${title}`, { body, tag, data, icon: './icon-192.png' })));
     } else if (event.action === 'snooze') {
-        event.waitUntil(self.clients.openWindow(data.url));
+        event.waitUntil(openApp({ id: data.id, date: data.date }));
     } else {
-        event.waitUntil(self.clients.matchAll({ type: 'window' })
-            .then((list) => (list.length ? list[0].focus() : self.clients.openWindow('./'))));
+        event.waitUntil(openApp());
     }
 });

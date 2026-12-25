@@ -12,7 +12,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=40">
+    <link rel="stylesheet" href="styles.css?v=41">
 </head>
 <body>
     <div id="app">
@@ -174,6 +174,16 @@
             </div>
         </div>
 
+        <!-- Snooze modal (opened from a notification) -->
+        <div id="modal-snooze-overlay" class="modal-overlay hidden">
+            <div class="modal-picker modal-event">
+                <h3 id="snooze-title" class="modal-event-title"></h3>
+                <div id="snooze-grid">
+                    <!-- Snooze options rendered by JS -->
+                </div>
+            </div>
+        </div>
+
         <!-- Month/Year picker modal -->
         <div id="modal-overlay" class="modal-overlay hidden">
             <div id="modal-picker" class="modal-picker">
@@ -189,6 +199,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=26"></script>
+    <script src="app.js?v=27"></script>
 </body>
 </html>
