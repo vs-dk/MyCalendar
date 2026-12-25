@@ -655,15 +655,15 @@ html, body {
 }
 
 .event-filter-btn.filter-oo {
-    border-color: #a0a0a0;
-    color: #c0c0c0;
-    background: #3e3e3e;
+    border-color: #e6c832;
+    color: #e6c832;
+    background: #5a4c0c;
 }
 
 .event-filter-btn.filter-rec {
-    border-color: #505050;
-    color: #c0c0c0;
-    background: #000;
+    border-color: #e8691e;
+    color: #e8691e;
+    background: #5c2a0e;
 }
 
 .event-filter-btn.filter-completed {
@@ -758,13 +758,13 @@ html, body {
 }
 
 .event-row.type-oo {
-    background: #3e3e3e;
-    border-left: 3px solid #a0a0a0;
+    background: #5a4c0c;
+    border-left: 3px solid #e6c832;
 }
 
 .event-row.type-rec {
-    background: #000;
-    border-left: 3px solid #505050;
+    background: #5c2a0e;
+    border-left: 3px solid #e8691e;
 }
 
 .event-row[class*="type-"] .event-row-date,

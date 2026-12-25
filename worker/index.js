@@ -197,8 +197,8 @@ async function digestMessage(db, type, today) {
 
     const light = (on) => (on ? '🟢' : '🔴');
     const events = [
-        ...oneoff.filter((e) => e.date === date && !e.completed).map((e) => ({ ...e, icon: '⚪' })),
-        ...recurring.filter((e) => occursOn({ kind: 'rec', day: e.day, created_at: e.createdAt }, date) && !e.completed.includes(date)).map((e) => ({ ...e, icon: '⚫' })),
+        ...oneoff.filter((e) => e.date === date && !e.completed).map((e) => ({ ...e, icon: '🟡' })),
+        ...recurring.filter((e) => occursOn({ kind: 'rec', day: e.day, created_at: e.createdAt }, date) && !e.completed.includes(date)).map((e) => ({ ...e, icon: '🟠' })),
     ].sort((a, b) => (a.time || '').localeCompare(b.time || ''));
     const summary = `Ella: ${light(has('custody'))} | S: ${light(!weekend && !has('school'))} | W: ${light(!weekend && !has('work'))}`;
     return [summary + (events.length ? ' | Events: 🟡' : ''), ...events.map((e) => `${e.icon} ${e.time ? e.time + ' ' : ''}${e.text}`)].join('\n');
