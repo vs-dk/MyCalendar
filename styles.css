@@ -655,9 +655,9 @@ html, body {
 }
 
 .event-filter-btn.filter-oo {
-    border-color: rgba(180, 100, 30, 0.5);
-    color: rgb(200, 120, 40);
-    background: rgba(180, 100, 30, 0.1);
+    border-color: rgba(160, 130, 210, 0.5);
+    color: rgb(175, 150, 220);
+    background: rgba(160, 130, 210, 0.1);
 }
 
 .event-filter-btn.filter-rec {
@@ -758,8 +758,8 @@ html, body {
 }
 
 .event-row.type-oo {
-    background: rgba(220, 120, 30, 0.18);
-    border-left: 3px solid rgba(220, 120, 30, 0.55);
+    background: rgba(160, 130, 210, 0.18);
+    border-left: 3px solid rgba(160, 130, 210, 0.55);
 }
 
 .event-row.type-rec {
