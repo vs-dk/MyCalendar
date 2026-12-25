@@ -74,7 +74,7 @@ function opStatements(db, op, now) {
             db.prepare(`INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET
                 set_at = CASE WHEN date IS NOT excluded.date OR day IS NOT excluded.day OR time IS NOT excluded.time THEN excluded.set_at ELSE set_at END,
                 date = excluded.date, day = excluded.day, time = excluded.time, text = excluded.text`)
-                .bind(op.id, op.kind, date, day, time, String(op.text || '').slice(0, 200), op.createdAt || null, madrid(now)),
+                .bind(op.id, op.kind, date, day, time, String(op.text || '').slice(0, 500), op.createdAt || null, madrid(now)),
         ];
     }
     if (op.t === 'delete') {
@@ -174,10 +174,13 @@ async function notify(env, message) {
     if (errors.length) console.error('partial delivery:', errors.join('; '));
 }
 
+const shorten = (s, max) => (s.length > max ? s.slice(0, max - 1) + '…' : s);
+
 async function sendReminder(env, ev, date) {
     await notify(env, {
-        title: ev.text || 'Reminder',
-        body: ev.time || '',
+        // The title is a single line on Android; long text goes in full in the body
+        title: shorten(ev.text || 'Reminder', 40),
+        body: ev.text.length > 40 ? `${ev.time} ${ev.text}` : ev.time || '',
         tag: `${ev.id}|${date}`,
         id: ev.id,
         date,
@@ -201,7 +204,7 @@ async function digestMessage(db, type, today) {
         ...recurring.filter((e) => occursOn({ kind: 'rec', day: e.day, created_at: e.createdAt }, date) && !e.completed.includes(date)).map((e) => ({ ...e, icon: '🟠' })),
     ].sort((a, b) => (a.time || '').localeCompare(b.time || ''));
     const summary = `Ella: ${light(has('custody'))} | S: ${light(!weekend && !has('school'))} | W: ${light(!weekend && !has('work'))}`;
-    return [summary + (events.length ? ' | Events: 🟡' : ''), ...events.map((e) => `${e.icon} ${e.time ? e.time + ' ' : ''}${e.text}`)].join('\n');
+    return [summary + (events.length ? ' | Events: 🟡' : ''), ...events.map((e) => `${e.icon} ${e.time ? e.time + ' ' : ''}${shorten(e.text, 80)}`)].join('\n').slice(0, 1200); // push limit is 4 KB
 }
 
 async function runMinute(env, now) {

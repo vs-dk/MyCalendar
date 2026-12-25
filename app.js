@@ -1156,7 +1156,7 @@ function renderEventsList() {
 
         const textSpan = document.createElement('span');
         textSpan.className = 'event-row-text';
-        textSpan.textContent = withTime(item) || '(no description)';
+        textSpan.textContent = item.text || '(no description)';
 
         const actions = document.createElement('div');
         actions.className = 'event-row-actions';
@@ -1437,7 +1437,7 @@ function closeOOModal() {
 
 function saveOO() {
     const date = `${ooPick.year}-${String(ooPick.month).padStart(2, '0')}-${String(ooPick.day).padStart(2, '0')}`;
-    const text = evDom.ooText.value.trim();
+    const text = evDom.ooText.value.trim().replace(/\s+/g, ' ');
     const time = evDom.ooTime.value || null;
 
     let ev = editingEvent && eventsState.oneoff.find(e => e.id === editingEvent.id);
@@ -1495,7 +1495,7 @@ function closeRECModal() {
 
 function saveREC() {
     const day = recPick.day;
-    const text = evDom.recText.value.trim();
+    const text = evDom.recText.value.trim().replace(/\s+/g, ' ');
     const time = evDom.recTime.value || null;
 
     let ev = editingEvent && eventsState.recurring.find(e => e.id === editingEvent.id);
@@ -1608,8 +1608,8 @@ function initSnooze(hash) {
 
 // Start the app
 const startHash = readHash();
+loadEvents(); // before init, so the first render includes event dots
 init();
-loadEvents();
 initEventsListeners();
 renderEventsList();
 syncNow();

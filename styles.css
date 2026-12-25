@@ -95,8 +95,8 @@ html, body {
 }
 
 @keyframes monthFlash {
-    0% { color: #4a7ea8; }
-    40% { color: #4a7ea8; }
+    0% { color: var(--color-custody); }
+    40% { color: var(--color-custody); }
     100% { color: var(--text-header); }
 }
 
@@ -314,17 +314,21 @@ html, body {
     padding: 6px 10px;
     z-index: 100;
     min-width: 120px;
-    max-width: 200px;
+    width: max-content;
+    max-width: 260px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
 }
 
 .event-tooltip-line {
     font-size: 0.7rem;
     color: #b0b0b0;
-    white-space: nowrap;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 6;
     overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 2px 0;
+    margin: 2px 0;
 }
 
 /* --- Bottom Bar --- */
@@ -624,6 +628,14 @@ html, body {
     transition: all var(--transition-fast);
     letter-spacing: 0.05em;
     text-transform: uppercase;
+}
+
+#btn-add-oo {
+    color: #e6c832;
+}
+
+#btn-add-rec {
+    color: #e8691e;
 }
 
 .event-add-btn:active {
@@ -1025,14 +1037,16 @@ html, body {
     background: #383838;
 }
 
-.event-input-row {
-    display: flex;
-    gap: 8px;
+.event-input-text {
+    display: block;
+    field-sizing: content;
+    max-height: 130px;
+    resize: none;
+    line-height: 1.4;
+    margin-bottom: 8px;
 }
 
 .event-input-time {
-    width: 112px;
-    flex-shrink: 0;
     color-scheme: dark;
 }
 
