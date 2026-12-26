@@ -218,7 +218,7 @@ const VAPID_PUBLIC_KEY = 'BAA_QBWAZhNhwXXevGQbheBiAqXqX5TAXZIrgdflWhqthkUHnD8ERq
 async function registerPush(test) {
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
-    await api('/push', { method: 'POST', body: JSON.stringify({ ...sub.toJSON(), test }) });
+    await api('/push', { method: 'POST', body: JSON.stringify({ ...sub.toJSON(), acks: true, test }) });
 }
 
 /** Mobile only: ask once with a button, then refresh the subscription on every start */

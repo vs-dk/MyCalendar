@@ -3,7 +3,7 @@
    Handles offline caching for PWA installability
    ============================================ */
 
-const CACHE_NAME = 'custody-calendar-v52';
+const CACHE_NAME = 'custody-calendar-v53';
 const ASSETS = [
     './',
     './index.html',
@@ -62,7 +62,7 @@ self.addEventListener('fetch', (event) => {
 
 // Push — reminders carry id, date and url (signed Done link), digests don't
 self.addEventListener('push', (event) => {
-    const { title, body, tag, id, date, url } = event.data.json();
+    const { title, body, tag, id, date, url, ack } = event.data.json();
     event.waitUntil(self.registration.showNotification(title, {
         body,
         tag,
@@ -71,8 +71,19 @@ self.addEventListener('push', (event) => {
         icon: './icon-192.png',
         data: { id, date, url },
         actions: url ? [{ action: 'done', title: 'Done' }, { action: 'snooze', title: 'Snooze' }] : [],
-    }));
+    }).then(() => ack && confirmReceived(ack)));
 });
+
+/** Tell the server the notification was shown, so it stops resending it */
+async function confirmReceived(url) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            return await fetch(url, { method: 'POST', mode: 'no-cors' });
+        } catch (e) {
+            await new Promise((r) => setTimeout(r, 3000));
+        }
+    }
+}
 
 /** Focus the running app or start it, optionally with the snooze dialog open */
 async function openApp(snooze) {

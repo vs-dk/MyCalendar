@@ -1,11 +1,13 @@
 const APP_URL = 'https://vs-dk.github.io/MyCalendar/';
 const DIGESTS = [
-    { type: 'morning', time: '07:30' }, // today's summary
-    { type: 'pickup', time: '14:30' },  // school pickup, custody school days only
-    { type: 'evening', time: '20:00' }, // tomorrow's summary
+    // hours: how long it is still worth delivering
+    { type: 'morning', time: '07:30', hours: 12 }, // today's summary
+    { type: 'pickup', time: '14:30', hours: 2 },   // school pickup, custody school days only
+    { type: 'evening', time: '20:00', hours: 4 },  // tomorrow's summary
 ];
 const DIGEST_WINDOW = 2 * 3600e3;    // how long a failed send keeps retrying
-const REMINDER_WINDOW = 12 * 3600e3;
+const REMINDER_HOURS = 12;
+const RESEND_MINUTES = [2, 5, 10, 20, 30, 60]; // waits between unconfirmed sends; the last one repeats
 const MARKER_TYPES = ['custody', 'school', 'work'];
 const CORS = {
     'Access-Control-Allow-Origin': '*',
@@ -61,6 +63,8 @@ function opStatements(db, op, now) {
         return [db.prepare(op.on ? 'INSERT OR IGNORE INTO markers VALUES (?, ?)' : 'DELETE FROM markers WHERE date = ? AND type = ?').bind(op.date, op.type)];
     }
     if (typeof op.id !== 'string' || !op.id) return [];
+    // Any change to an event means the user has seen it
+    const stopResend = db.prepare('UPDATE pushes SET next_at = NULL WHERE event_id = ?').bind(op.id);
     if (op.t === 'event') {
         const oo = op.kind === 'oo';
         const valid = oo ? DATE_RE.test(op.date) : op.kind === 'rec' && Number.isInteger(op.day) && op.day >= 1 && op.day <= 31;
@@ -69,6 +73,7 @@ function opStatements(db, op, now) {
         const day = oo ? null : op.day;
         const time = op.time || null;
         return [
+            stopResend,
             // A new schedule replaces any snooze
             db.prepare('DELETE FROM snoozes WHERE event_id = ?1 AND EXISTS (SELECT 1 FROM events WHERE id = ?1 AND (date IS NOT ?2 OR day IS NOT ?3 OR time IS NOT ?4))').bind(op.id, date, day, time),
             db.prepare(`INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET
@@ -79,6 +84,7 @@ function opStatements(db, op, now) {
     }
     if (op.t === 'delete') {
         return [
+            stopResend,
             db.prepare('DELETE FROM events WHERE id = ?').bind(op.id),
             db.prepare('DELETE FROM done WHERE event_id = ?').bind(op.id),
             db.prepare('DELETE FROM snoozes WHERE event_id = ?').bind(op.id),
@@ -86,12 +92,13 @@ function opStatements(db, op, now) {
     }
     if (op.t === 'done' && (op.date === '' || DATE_RE.test(op.date))) {
         return [
+            stopResend,
             db.prepare(op.on ? 'INSERT OR IGNORE INTO done VALUES (?, ?)' : 'DELETE FROM done WHERE event_id = ? AND date = ?').bind(op.id, op.date),
             db.prepare('DELETE FROM snoozes WHERE event_id = ? AND (date = ? OR ? = \'\')').bind(op.id, op.date, op.date),
         ];
     }
     if (op.t === 'snooze' && DATE_RE.test(op.date) && Number.isInteger(op.due)) {
-        return [db.prepare('INSERT OR REPLACE INTO snoozes VALUES (?, ?, ?)').bind(op.id, op.date, op.due)];
+        return [stopResend, db.prepare('INSERT OR REPLACE INTO snoozes VALUES (?, ?, ?)').bind(op.id, op.date, op.due)];
     }
     return [];
 }
@@ -144,9 +151,47 @@ async function vapidHeader(env, endpoint) {
     return `vapid t=${unsigned}.${toB64url(signature)}, k=${toB64url(concat([4], fromB64url(x), fromB64url(y)))}`;
 }
 
-/** Send to every registered device. Succeeds if at least one accepts it. */
-async function notify(env, message) {
+/** Send and log a notification. Unconfirmed ones are resent by resendUnconfirmed. */
+async function notify(env, message, { key, now, hours, eventId = null }) {
+    const payload = JSON.stringify({ ...message, ack: `${env.BASE_URL}/ack?i=${encodeURIComponent(key)}&k=${await sign(env, 'ack', key)}` });
+    const canConfirm = await env.DB.prepare('SELECT 1 FROM subscriptions WHERE acks = 1').first();
+    const nextAt = canConfirm ? now + RESEND_MINUTES[0] * 60e3 : null;
+    // Logged before sending: the confirmation can arrive within milliseconds
+    await env.DB.prepare('INSERT OR REPLACE INTO pushes (key, event_id, payload, sent_at, next_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(key, eventId, payload, now, nextAt, now + hours * 3600e3).run();
+    try {
+        await deliver(env, payload, key, hours * 3600);
+    } catch (e) {
+        await env.DB.prepare('DELETE FROM pushes WHERE key = ?').bind(key).run();
+        throw e;
+    }
+}
+
+async function resendUnconfirmed(env, now) {
+    const rows = (await env.DB.prepare('SELECT * FROM pushes WHERE received_at IS NULL AND next_at <= ? AND expires_at > ?').bind(now, now).all()).results;
+    for (const p of rows) {
+        try {
+            await deliver(env, p.payload, p.key, Math.floor((p.expires_at - now) / 1000));
+            const wait = RESEND_MINUTES[Math.min(p.tries, RESEND_MINUTES.length - 1)];
+            await env.DB.prepare('UPDATE pushes SET tries = tries + 1, next_at = ? WHERE key = ? AND next_at IS NOT NULL').bind(now + wait * 60e3, p.key).run();
+        } catch (e) {
+            console.error('resend', p.key, e.message);
+        }
+    }
+}
+
+async function handleAck(env, url) {
+    const key = url.searchParams.get('i') || '';
+    if (url.searchParams.get('k') !== await sign(env, 'ack', key)) return new Response('Forbidden', { status: 403 });
+    await env.DB.prepare('UPDATE pushes SET received_at = ? WHERE key = ? AND received_at IS NULL').bind(Date.now(), key).run();
+    return new Response('ok');
+}
+
+/** Push to every registered device. Succeeds if at least one accepts it. */
+async function deliver(env, payload, key, ttl) {
     const subs = (await env.DB.prepare('SELECT * FROM subscriptions').all()).results;
+    // Same topic: a resend replaces the copy still waiting for an offline phone
+    const topic = toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8(key)))).slice(0, 32);
     const errors = [];
     let delivered = 0;
     for (const sub of subs) {
@@ -157,10 +202,11 @@ async function notify(env, message) {
                     'Authorization': await vapidHeader(env, sub.endpoint),
                     'Content-Encoding': 'aes128gcm',
                     'Content-Type': 'application/octet-stream',
-                    'TTL': '43200',
+                    'TTL': String(ttl),
+                    'Topic': topic,
                     'Urgency': 'high',
                 },
-                body: await encryptPush(sub, JSON.stringify(message)),
+                body: await encryptPush(sub, payload),
             });
             if (res.ok) delivered++;
             else errors.push(`push ${res.status}: ${(await res.text()).slice(0, 200)}`);
@@ -176,7 +222,7 @@ async function notify(env, message) {
 
 const shorten = (s, max) => (s.length > max ? s.slice(0, max - 1) + '…' : s);
 
-async function sendReminder(env, ev, date) {
+async function sendReminder(env, ev, date, key, now) {
     await notify(env, {
         // The title is a single line on Android; long text goes in full in the body
         title: shorten(ev.text || 'Reminder', 40),
@@ -185,7 +231,7 @@ async function sendReminder(env, ev, date) {
         id: ev.id,
         date,
         url: `${env.BASE_URL}/done?e=${encodeURIComponent(ev.id)}&d=${date}&k=${await sign(env, ev.id, date)}`,
-    });
+    }, { key, now, hours: REMINDER_HOURS, eventId: ev.id });
 }
 
 async function digestMessage(db, type, today) {
@@ -218,24 +264,29 @@ async function runMinute(env, now) {
         try { await fn(); } catch (e) { console.error(label, e.message); }
     };
 
-    for (const { type, time } of DIGESTS) {
+    for (const { type, time, hours } of DIGESTS) {
         const key = `digest:${type}:${today}`;
         const due = `${today} ${time}`;
         if (due > nowStr || due < madrid(now - DIGEST_WINDOW) || sent.has(key)) continue;
         await attempt(key, async () => {
             const message = await digestMessage(db, type, today);
-            if (message) await notify(env, { title: 'MyCalendar', body: message, tag: key });
+            if (message) await notify(env, { title: 'MyCalendar', body: message, tag: key }, { key, now, hours });
             await markSent(key);
-            if (type === 'morning') await db.prepare('DELETE FROM sent WHERE at < ?').bind(now - 30 * 864e5).run();
+            if (type === 'morning') {
+                await db.prepare('DELETE FROM sent WHERE at < ?').bind(now - 30 * 864e5).run();
+                await db.prepare('DELETE FROM pushes WHERE sent_at < ?').bind(now - 30 * 864e5).run();
+            }
         });
     }
 
+    await attempt('resend', () => resendUnconfirmed(env, now));
+
     const timed = (await db.prepare(`SELECT * FROM events WHERE time IS NOT NULL AND (kind = 'rec' OR date >= ?)`).bind(addDays(today, -1)).all()).results;
-    const snoozes = (await db.prepare('SELECT e.*, s.date AS sdate FROM snoozes s JOIN events e ON e.id = s.event_id WHERE s.due <= ?').bind(now).all()).results;
+    const snoozes = (await db.prepare('SELECT e.*, s.date AS sdate, s.due AS sdue FROM snoozes s JOIN events e ON e.id = s.event_id WHERE s.due <= ?').bind(now).all()).results;
     if (!timed.length && !snoozes.length) return;
     const done = new Set((await db.prepare('SELECT event_id, date FROM done WHERE date = \'\' OR date >= ?').bind(addDays(today, -7)).all()).results.map((r) => `${r.event_id}|${r.date}`));
 
-    const oldest = madrid(now - REMINDER_WINDOW);
+    const oldest = madrid(now - REMINDER_HOURS * 3600e3);
     for (const ev of timed) {
         for (const date of [addDays(today, -1), today]) {
             const due = `${date} ${ev.time}`;
@@ -243,7 +294,7 @@ async function runMinute(env, now) {
             if (!occursOn(ev, date) || due > nowStr || due < oldest || due < ev.set_at) continue;
             if (sent.has(key) || done.has(`${ev.id}|${doneDate(ev, date)}`)) continue;
             await attempt(key, async () => {
-                await sendReminder(env, ev, date);
+                await sendReminder(env, ev, date, key, now);
                 await markSent(key);
             });
         }
@@ -251,7 +302,7 @@ async function runMinute(env, now) {
 
     for (const ev of snoozes) {
         await attempt(`snooze:${ev.id}`, async () => {
-            if (!done.has(`${ev.id}|${doneDate(ev, ev.sdate)}`)) await sendReminder(env, ev, ev.sdate);
+            if (!done.has(`${ev.id}|${doneDate(ev, ev.sdate)}`)) await sendReminder(env, ev, ev.sdate, `snooze:${ev.id}:${ev.sdue}`, now);
             await db.prepare('DELETE FROM snoozes WHERE event_id = ? AND date = ? AND due <= ?').bind(ev.id, ev.sdate, now).run();
         });
     }
@@ -273,6 +324,7 @@ export default {
         const url = new URL(request.url);
         if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
         if (url.pathname === '/done' && request.method === 'POST') return handleDone(env, url);
+        if (url.pathname === '/ack' && request.method === 'POST') return handleAck(env, url);
 
         const json = (body, status = 200) => Response.json(body, { status, headers: { ...CORS, 'Cache-Control': 'no-store' } });
         if (!env.API_KEY || request.headers.get('Authorization') !== `Bearer ${env.API_KEY}`) return json({ error: 'unauthorized' }, 401);
@@ -285,9 +337,9 @@ export default {
             return json({ ok: true });
         }
         if (url.pathname === '/push' && request.method === 'POST') {
-            const { endpoint, keys, test } = await request.json();
-            await env.DB.prepare('INSERT OR REPLACE INTO subscriptions VALUES (?, ?, ?)').bind(endpoint, keys.p256dh, keys.auth).run();
-            if (test) await notify(env, { title: 'MyCalendar', body: 'Alerts enabled ✓', tag: 'test' });
+            const { endpoint, keys, acks, test } = await request.json();
+            await env.DB.prepare('INSERT OR REPLACE INTO subscriptions (endpoint, p256dh, auth, acks) VALUES (?, ?, ?, ?)').bind(endpoint, keys.p256dh, keys.auth, acks ? 1 : 0).run();
+            if (test) await notify(env, { title: 'MyCalendar', body: 'Alerts enabled ✓', tag: 'test' }, { key: `test:${Date.now()}`, now: Date.now(), hours: 0.25 });
             return json({ ok: true });
         }
         return json({ error: 'not found' }, 404);
